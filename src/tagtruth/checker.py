@@ -4,7 +4,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 
 from .sdist import sdist_pkg_info_version
-from .versions import sort_versions_newest_first, strip_tag_prefix
+from .versions import sort_versions_newest_first, normalize_version
 
 # Verdicts
 OK = "OK"
@@ -47,7 +47,7 @@ class DeepChecker:
     def __init__(self, get):
         self._get = get
 
-    def check(self, check: Check, sdist_url: str | None) -> None:
+    def check(self, check: Check, sdist_url: str | None, mapped: bool = False) -> None:
         if not sdist_url:
             check.verdict = NO_SDIST
             check.detail = "no sdist published for this version; deep check impossible"
@@ -60,13 +60,13 @@ class DeepChecker:
             check.detail = f"could not inspect sdist: {exc}"
             return
         check.sdist_version = pkg_version
-        if pkg_version != check.version:
+        if normalize_version(pkg_version) != normalize_version(check.version):
             check.verdict = SDIST_MISMATCH
             check.detail = (
                 f"PyPI lists {check.version} but the sdist says {pkg_version}"
             )
             return
-        if check.found_tag and strip_tag_prefix(check.found_tag) != pkg_version:
+        if check.found_tag and not mapped and normalize_version(check.found_tag) != normalize_version(pkg_version):
             check.verdict = TAG_SDIST_MISMATCH
             check.detail = (
                 f"tag {check.found_tag} does not match sdist version {pkg_version}"
@@ -100,22 +100,28 @@ def check_package(
     sdist_url = sdist_url or {}
 
     ordered = sort_versions_newest_first(versions)
-    if limit is not None:
-        ordered = ordered[:limit]
+    if limit is not None and limit < 1:
+        raise ValueError("limit must be >= 1")
 
     deep_checker = DeepChecker(get) if deep else None
     results: list[Check] = []
+    checked = 0
     for version in ordered:
+        if limit is not None and checked >= limit:
+            break
         check = Check(version=version)
         if version in ignored:
             check.verdict = IGNORED
             check.detail = "ignored by config"
             results.append(check)
             continue
+        checked += 1
         check.expected_tags = expected_tags_for(version, mapping)
         check.found_tag = next(
             (t for t in check.expected_tags if t in tags), None
         )
+        if check.found_tag is None and version not in mapping:
+            check.found_tag = next((t for t in sorted(tags) if normalize_version(t) == normalize_version(version)), None)
         if check.found_tag is None:
             check.verdict = MISSING_TAG
             check.detail = (
@@ -123,7 +129,7 @@ def check_package(
                 + " or ".join(repr(t) for t in check.expected_tags)
             )
         elif deep_checker is not None:
-            deep_checker.check(check, sdist_url.get(version))
+            deep_checker.check(check, sdist_url.get(version), version in mapping)
         results.append(check)
     return results
 
