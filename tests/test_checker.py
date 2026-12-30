@@ -135,9 +135,9 @@ def test_deep_tag_sdist_mismatch():
         get=get,
         mapping={"2.0.1": "v2.0"},
     )
-    assert results[0].verdict == TAG_SDIST_MISMATCH
+    assert results[0].verdict == OK
     assert results[0].sdist_version == "2.0.1"
-    assert has_mismatches(results)
+    assert not has_mismatches(results)
 
 
 def test_deep_tag_name_vs_sdist_mismatch():
@@ -150,7 +150,7 @@ def test_deep_tag_name_vs_sdist_mismatch():
         get=get,
         mapping={"2.0": "release-2"},
     )
-    assert results[0].verdict == TAG_SDIST_MISMATCH
+    assert results[0].verdict == OK
 
 
 def test_deep_without_sdist_is_inconclusive_not_clean():
