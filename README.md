@@ -39,7 +39,7 @@ version  expected tag   found tag   sdist   verdict
 checked 2 versions, 1 mismatch(es): 1.36.0 (MISSING_TAG)
 ```
 
-Exit codes: `0` clean, `1` mismatches found, `2` errors (fetch failures, bad args).
+Exit codes: `0` clean, `1` mismatches or unverifiable checks, `2` errors (fetch failures, bad args).
 
 Options:
 
@@ -52,6 +52,10 @@ tagtruth check --package <pypi-name> --repo <owner/repo> \
   [--config path.toml] \     # TOML file with [tool.tagtruth] (default: ./pyproject.toml)
   [--format json]            # machine-readable output
 ```
+
+`--repo` also accepts a GitHub HTTPS URL such as `https://github.com/owner/repo.git`.
+Set `GITHUB_TOKEN` to authenticate GitHub API requests and increase the available
+rate limit. The token is sent only to `api.github.com`.
 
 `--deep` additionally verifies that each version's sdist actually claims the
 version PyPI lists, and that the tag name agrees with the sdist:
@@ -77,7 +81,9 @@ map = { "1.36.0" = "v1.36", "2.0" = "release-2.0" }
 ```
 
 CLI flags `--map` and `--ignore` do the same thing ad hoc and override the
-file per key.
+file per key. Mapped tags must match exactly; a mapping declares the tag
+equivalent to the release, so deep checks compare the sdist with PyPI but do
+not compare the mapped tag name with the sdist.
 
 ## CI snippet
 
@@ -93,9 +99,9 @@ pipeline fails loudly instead of rotting silently.
 
 ## How it works
 
-- PyPI versions: `https://pypi.org/pypi/<name>/json` (`releases` keys, sdist URLs).
+- PyPI versions: `https://pypi.org/pypi/<name>/json` (nonempty `releases` entries and sdist URLs). Deleted releases with no files are skipped.
 - GitHub tags: `https://api.github.com/repos/<owner>/<repo>/tags` (paginated).
-- Expected tag for version `X` is `vX` or `X`, unless `--map`/`map` says otherwise.
+- Expected tags `vX` and `X` are preferred. Otherwise equivalent version names match, such as `1.0` and `v1.0.0`, or `1.0rc1` and `v1.0-rc1`. Equivalence ignores epochs and local `+` segments, normalizes prerelease labels and separators, and removes trailing release zeros. Explicit mappings match exactly.
 - `--deep` downloads each sdist (capped at 100 MB) and reads `PKG-INFO`'s
   `Version:` field from the zip/tarball.
 
@@ -108,5 +114,4 @@ future version can also compare the tag's commit content.
 - Tag-name comparison is syntactic: it can't tell you the tag *points at the
   wrong commit* (the second half of the adk story). That's the next check on
   the roadmap.
-- Version ordering is best-effort without PEP 440 (no dependency means no
-  `packaging`); exotic schemes may sort oddly — use `--all` and eyeball it.
+- Version ordering is PEP 440-inspired, including epochs, prereleases, post releases, development releases, and local segments. It is not a complete PEP 440 implementation; unrecognized versions sort below recognized versions in deterministic lexical order.
