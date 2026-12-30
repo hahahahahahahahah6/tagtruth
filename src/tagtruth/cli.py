@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
+from urllib.parse import urlsplit
 import sys
 
 from . import __version__
@@ -25,11 +27,20 @@ from .pypi import fetch_pypi_info
 
 
 def parse_repo(value: str) -> tuple[str, str]:
-    if "/" not in value:
-        raise ValueError("--repo must look like OWNER/REPO")
-    owner, repo = value.split("/", 1)
-    if not owner or not repo:
-        raise ValueError("--repo must look like OWNER/REPO")
+    if '://' in value:
+        url = urlsplit(value)
+        if url.scheme != 'https' or url.netloc.lower() != 'github.com' or url.query or url.fragment:
+            raise ValueError('--repo must be OWNER/REPO or a GitHub HTTPS URL')
+        value = url.path.lstrip('/')
+    value = value.rstrip('/')
+    parts = value.split('/')
+    if len(parts) != 2 or not all(parts):
+        raise ValueError('--repo must look like OWNER/REPO')
+    owner, repo = parts
+    if repo.endswith('.git'):
+        repo = repo[:-4]
+    if not repo or any(c.isspace() for c in value):
+        raise ValueError('--repo must look like OWNER/REPO')
     return owner, repo
 
 
@@ -141,7 +152,7 @@ def cmd_check(args: argparse.Namespace) -> int:
     except ValueError as exc:
         print(f"tagtruth: error: {exc}", file=sys.stderr)
         return 2
-    if args.limit is not None and args.limit < 1:
+    if not args.all and args.limit is not None and args.limit < 1:
         print("tagtruth: error: --limit must be >= 1", file=sys.stderr)
         return 2
     try:
@@ -151,11 +162,19 @@ def cmd_check(args: argparse.Namespace) -> int:
         return 2
 
     config_path = args.config or find_default_config()
-    file_config = load_config_file(config_path) if config_path else {"map": {}, "ignore": []}
+    try:
+        if args.config and not os.path.isfile(args.config):
+            raise ValueError(f"config file not found: {args.config}")
+        file_config = load_config_file(config_path) if config_path else {"map": {}, "ignore": []}
+    except (OSError, UnicodeError, ValueError) as exc:
+        print(f"tagtruth: error: {exc}", file=sys.stderr)
+        return 2
     config = merge_config(file_config, cli_map, args.ignore)
 
     try:
         info = fetch_pypi_info(args.package)
+        if not info["versions"]:
+            raise FetchError("PyPI package has no available releases")
         tags = fetch_github_tags(owner, repo)
     except FetchError as exc:
         print(f"tagtruth: error: {exc}", file=sys.stderr)
@@ -183,7 +202,16 @@ def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
     if args.command == "check":
-        return cmd_check(args)
+        try:
+            result = cmd_check(args)
+            sys.stdout.flush()
+            return result
+        except BrokenPipeError:
+            try:
+                sys.stdout.close()
+            except BrokenPipeError:
+                pass
+            return 1
     parser.print_help()
     return 2
 
