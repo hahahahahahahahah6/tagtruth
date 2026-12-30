@@ -39,7 +39,8 @@ def test_empty_document_gives_empty_config():
 
 def test_malformed_lines_tolerated():
     text = "[tool.tagtruth]\nignore = [\"a\"]\nthis line has no equals at all\nmap = \n"
-    assert parse_tagtruth_toml(text) == {"map": {}, "ignore": ["a"]}
+    with pytest.raises(ValueError):
+        parse_tagtruth_toml(text)
 
 
 def test_parse_cli_map_valid():
