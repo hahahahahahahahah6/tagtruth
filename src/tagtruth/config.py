@@ -17,40 +17,102 @@ import re
 
 CONFIG_SECTION = "tool.tagtruth"
 
-_STR_RE = re.compile(r'"((?:[^"\\]|\\.)*)"')
-_PAIR_RE = re.compile(r'"((?:[^"\\]|\\.)*)"\s*=\s*"((?:[^"\\]|\\.)*)"')
+try:
+    import tomllib
+except ImportError:  # Python 3.9/3.10
+    tomllib = None
 
 
-def _unquote(token: str) -> str:
-    return token.replace(r"\"", '"').replace(r"\\", "\\")
+def _fallback(text):
+    """Parse the configuration subset on Python versions without tomllib."""
+    # Tokenize strings before comments so comment contents cannot become values.
+    token = re.compile(r"\s+|\#[^\n]*|\"(?:[^\"\\]|\\.)*\"|'[^']*'|[\[\]{},=]|[^\s\[\]{},=#]+")
+    tokens = [m.group() for m in token.finditer(text) if not m.group().isspace() and not m.group().startswith('#')]
+    pos = 0
+    section = ''
+    result = {'map': {}, 'ignore': []}
+
+    def string(value):
+        if value.startswith('"'):
+            import json
+            try:
+                return json.loads(value)
+            except ValueError as exc:
+                raise ValueError('invalid TOML string') from exc
+        if value.startswith("'") and value.endswith("'"):
+            return value[1:-1]
+        return None
+
+    def value():
+        nonlocal pos
+        if pos >= len(tokens):
+            raise ValueError('missing TOML value')
+        t = tokens[pos]
+        pos += 1
+        if t in ('[', '{'):
+            closing = ']' if t == '[' else '}'
+            items = [] if t == '[' else {}
+            while pos < len(tokens) and tokens[pos] != closing:
+                if t == '[':
+                    items.append(value())
+                else:
+                    key = tokens[pos]; pos += 1
+                    key = string(key) if key.startswith(('"', "'")) else key
+                    if pos >= len(tokens) or tokens[pos] != '=':
+                        raise ValueError('invalid TOML table')
+                    pos += 1
+                    items[key] = value()
+                if pos < len(tokens) and tokens[pos] == ',':
+                    pos += 1
+                elif pos >= len(tokens) or tokens[pos] != closing:
+                    raise ValueError('invalid TOML collection')
+            if pos >= len(tokens):
+                raise ValueError('unterminated TOML collection')
+            pos += 1
+            return items
+        return string(t) if t.startswith(('"', "'")) else None
+
+    while pos < len(tokens):
+        if tokens[pos] == '[':
+            pos += 1
+            if pos >= len(tokens):
+                raise ValueError('invalid TOML section')
+            section = tokens[pos]; pos += 1
+            if pos >= len(tokens) or tokens[pos] != ']':
+                raise ValueError('invalid TOML section')
+            pos += 1
+            continue
+        key = tokens[pos]; pos += 1
+        if pos >= len(tokens) or tokens[pos] != '=':
+            raise ValueError('invalid TOML assignment')
+        pos += 1
+        val = value()
+        key = string(key) if key.startswith(('"', "'")) else key
+        if section == 'tool.tagtruth' and key in result:
+            result[key] = val
+        elif section == 'tool.tagtruth.map':
+            result['map'][key] = val
+    return result
 
 
 def parse_tagtruth_toml(text: str) -> dict:
-    """Extract {'map': {...}, 'ignore': [...]} from a TOML document's section."""
-    result: dict = {"map": {}, "ignore": []}
-    in_section = False
-    for raw_line in text.splitlines():
-        line = raw_line.strip()
-        if not line or line.startswith("#"):
-            continue
-        if line.startswith("["):
-            name = line.strip("[]").strip()
-            in_section = name == CONFIG_SECTION
-            continue
-        if not in_section or "=" not in line:
-            continue
-        key, _, value = line.partition("=")
-        key = key.strip()
-        value = value.strip()
-        if key == "ignore" and value.startswith("["):
-            result["ignore"] = [
-                _unquote(m.group(1)) for m in _STR_RE.finditer(value)
-            ]
-        elif key == "map" and value.startswith("{"):
-            result["map"] = {
-                _unquote(m.group(1)): _unquote(m.group(2))
-                for m in _PAIR_RE.finditer(value)
-            }
+    """Extract and validate the tagtruth configuration."""
+    text = text.lstrip('\ufeff')
+    try:
+        if tomllib is None:
+            result = _fallback(text)
+        else:
+            doc = tomllib.loads(text)
+            section = doc.get('tool', {}).get('tagtruth', {})
+            if not isinstance(section, dict):
+                raise ValueError('tool.tagtruth must be a table')
+            result = {'map': section.get('map', {}), 'ignore': section.get('ignore', [])}
+    except (ValueError, TypeError, AttributeError) as exc:
+        raise ValueError(f'invalid TOML configuration: {exc}') from exc
+    if not isinstance(result['ignore'], list) or not all(isinstance(x, str) for x in result['ignore']):
+        raise ValueError('ignore must be a list of strings')
+    if not isinstance(result['map'], dict) or not all(isinstance(k, str) and isinstance(v, str) for k, v in result['map'].items()):
+        raise ValueError('map must be a table of string keys and values')
     return result
 
 
